@@ -126,6 +126,7 @@ h2.sec:first-child{margin-top:4px}
 .balance-card .val{font-size:32px;font-weight:700;margin-top:3px;line-height:1.1}
 .balance-card .sub{font-size:12px;opacity:.85;margin-top:4px;min-height:16px}
 .balance-card .val.neg{color:#FFD9DF}
+.balance-card .fix{display:inline-block;margin-top:10px;padding:6px 12px;border:1px solid currentColor;border-radius:99px;background:transparent;color:inherit;font:600 12px var(--font);cursor:pointer;opacity:.9}
 
 /* stat tiles */
 .tiles{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px}
@@ -318,6 +319,7 @@ table.mini td.n{font-variant-numeric:tabular-nums}
       <div class="lbl">المتبقي معك بالمجمل</div>
       <div class="val num" id="hBalance">0</div>
       <div class="sub" id="hBalanceSub"></div>
+      <button type="button" class="fix" id="btnFixBalance">صحّح الرصيد ✏️</button>
     </div>
     <div class="tiles">
       <div class="tile"><div class="lbl">دخل الشهر</div><div class="val pos num" id="hIncome">0</div></div>
@@ -566,6 +568,15 @@ table.mini td.n{font-variant-numeric:tabular-nums}
   <div class="field"><label>ملاحظة</label><input type="text" id="debtNote" placeholder="اختياري"></div>
   <button class="btn primary block" id="debtSave">حفظ</button>
   <button class="btn danger block" id="debtDelete" style="margin-top:8px;display:none">حذف الدين</button>
+</div>
+
+<div class="sheet" id="sheet-balance">
+  <div class="grab"></div>
+  <h3>صحّح الرصيد ✏️</h3>
+  <p class="tiny" style="margin-bottom:14px">نسيتي تسجلي إشي أو دخلتي رقم غلط؟ اكتبي كم معك هلأ (أو 0 للتصفير). سجلك وأرقام الشهر بيضلوا زي ما هم. وإذا بعدين أضفتي أو عدلتي أو حذفتي حركة، حتى لو قديمة، الرصيد بيتغير معها.</p>
+  <div class="field"><label>كم معك هلأ؟</label><input type="text" inputmode="decimal" class="amount-input" id="balAmount" placeholder="0.00" autocomplete="off"></div>
+  <button class="btn primary" id="balSave">اعتمدي الرصيد</button>
+  <button class="btn ghost sm" id="balUndo" style="margin-top:10px">تراجع عن آخر تصحيح ↩</button>
 </div>
 
 <div class="sheet" id="sheet-newuser">
@@ -1582,6 +1593,34 @@ document.addEventListener('click', e=>{
   if(b){ const t=db.tx.find(x=>x.id===b.dataset.edittx); if(t) openTxSheet(t); }
 });
 
+/* corrections never touch db.tx: each entry stores the gap between the real and the computed balance */
+const lastBalanceFix = () => (db.settings.balanceFixes||[]).at(-1);
+const round2 = n => Math.round(n*100)/100 || 0;
+const txNet = () => sumBy(db.tx, t=>t.type==='inc') - sumBy(db.tx, t=>t.type==='exp');
+const currentBalance = () => round2(txNet() + (lastBalanceFix()?.offset || 0));
+const parseBalance = v => {
+  const t = String(v).trim()
+    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/٫/g,'.').replace(/[,٬\s]/g,'');
+  return /^(\d+\.?\d*|\.\d+)$/.test(t) ? parseFloat(t) : null;
+};
+$('#btnFixBalance').addEventListener('click', ()=>{
+  $('#balAmount').value='';
+  $('#balUndo').style.display = lastBalanceFix() ? '' : 'none';
+  openSheet('sheet-balance');
+});
+$('#balSave').addEventListener('click', ()=>{
+  const target = parseBalance($('#balAmount').value);
+  if(target===null){ toast('اكتبي رقم (أو 0)'); return; }
+  (db.settings.balanceFixes ||= []).push({date:todayISO(), setTo:target, prev:currentBalance(), offset:round2(target - txNet())});
+  save(); closeSheets(); render(currentPage); toast('تصحّح الرصيد ✅');
+});
+$('#balUndo').addEventListener('click', ()=>{
+  if(!confirm('ترجعي الرصيد لقبل آخر تصحيح؟')) return;
+  db.settings.balanceFixes.pop();
+  save(); closeSheets(); render(currentPage); toast('رجع الرصيد ↩');
+});
+
 function renderHome(){
   const y=thisYM();
   const inc=monthIncome(y), sp=monthSpend(y), net=inc-sp;
@@ -1590,15 +1629,16 @@ function renderHome(){
   n.className='val num '+(net>=0?'pos':'neg');
   const now=new Date(); $('#hdrMonth').textContent = MONTHS_AR[now.getMonth()]+' '+now.getFullYear();
 
-  /* total balance across all time (income − expenses) */
+  /* total balance across all time (income − expenses + manual correction) */
   const totalInc = sumBy(db.tx, t=>t.type==='inc');
   const totalSp  = sumBy(db.tx, t=>t.type==='exp');
-  const balance  = totalInc - totalSp;
+  const balance  = currentBalance();
   const bEl=$('#hBalance');
   bEl.textContent = (balance<0?'−':'') + fmt(Math.abs(balance)) + ' ' + cur();
   bEl.className = 'val num' + (balance<0?' neg':'');
-  $('#hBalanceSub').textContent = db.tx.length
-    ? `دخل ${fmt(totalInc)} · مصروف ${fmt(totalSp)}`
+  const fix = lastBalanceFix();
+  $('#hBalanceSub').textContent = db.tx.length || fix
+    ? `دخل ${fmt(totalInc)} · مصروف ${fmt(totalSp)}` + (fix ? ` · مصحّح ${dayLabel(fix.date)}` : '')
     : 'ابدئي بتسجيل عملياتك ويطلعلك رصيدك';
 
   /* alerts: only most urgent (trials) on home */
